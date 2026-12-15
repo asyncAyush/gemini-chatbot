@@ -8,22 +8,25 @@ const MODELS = [
   "gemini-3.7-flash",
 ].filter(Boolean);
 
-async function generateResponse(chatHistory) {
+async function generateResponse(chatHistory, systemInstruction) {
   let lastError;
   for (const model of MODELS) {
     try {
+      const config = {
+        httpOptions: { timeout: 30000 },
+      };
+      if (systemInstruction) {
+        config.systemInstruction = systemInstruction;
+      }
       const response = await ai.models.generateContent({
         model,
         contents: chatHistory,
-        config: {
-          httpOptions: { timeout: 30000 },
-        },
+        config,
       });
       return response.text;
     } catch (err) {
       lastError = err;
       const status = err?.status;
-      // Retry with the next model only on model availability, quota, or transient overload/timeout errors
       if (status === 404 || status === 429 || status === 503 || status === 504) {
         continue;
       }

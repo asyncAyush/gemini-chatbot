@@ -1,233 +1,183 @@
-import { useEffect, useRef, useState } from 'react'
-import { io } from 'socket.io-client'
+import { useCallback, useEffect, useState } from 'react'
+import OverviewTab from './components/OverviewTab'
+import ModelsTab from './components/ModelsTab'
+import DecisionTab from './components/DecisionTab'
+import GovernanceTab from './components/GovernanceTab'
+import CopilotTab from './components/CopilotTab'
+import WorkbookTab from './components/WorkbookTab'
 import './App.css'
 
-const STARTER_PROMPTS = [
-  'Explain how WebSockets work in simple terms',
-  'Write a JavaScript function to debounce input',
-  'Give me 3 quick tips for better sleep',
+const TABS = [
+  { id: 'overview', label: 'EDA & Overview' },
+  { id: 'models', label: 'Models & Thresholds' },
+  { id: 'decision', label: 'Decision Support' },
+  { id: 'governance', label: 'Explainability & Drift' },
+  { id: 'copilot', label: 'AI Copilot' },
+  { id: 'workbook', label: 'Workbook Evidence' },
 ]
 
-function formatTime(date) {
-  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-}
-
 function App() {
-  const [messages, setMessages] = useState([])
-  const [input, setInput] = useState('')
-  const [isLoading, setIsLoading] = useState(false)
-  const [connectionStatus, setConnectionStatus] = useState('connecting')
+  const [activeTab, setActiveTab] = useState('overview')
+  const [overview, setOverview] = useState(null)
+  const [modelsReport, setModelsReport] = useState(null)
+  const [customersData, setCustomersData] = useState(null)
+  const [governance, setGovernance] = useState(null)
+  const [workbook, setWorkbook] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [retraining, setRetraining] = useState(false)
 
-  const socketRef = useRef(null)
-  const messagesEndRef = useRef(null)
-  const textareaRef = useRef(null)
+  const [filters, setFilters] = useState({ band: 'All', region: 'All', search: '' })
+  const [driftScenario, setDriftScenario] = useState('normal')
+  const [selectedCustomer, setSelectedCustomer] = useState(null)
+  const [pendingCopilotQuestion, setPendingCopilotQuestion] = useState('')
 
-  useEffect(() => {
-    const backendUrl = import.meta.env.VITE_BACKEND_URL || undefined
-    const socket = io(backendUrl, {
-      transports: ['websocket', 'polling'],
-    })
-    socketRef.current = socket
-
-    socket.on('connect', () => {
-      setConnectionStatus('connected')
-    })
-
-    socket.on('disconnect', () => {
-      setConnectionStatus('disconnected')
-      setIsLoading(false)
-    })
-
-    socket.on('connect_error', () => {
-      setConnectionStatus('disconnected')
-      setIsLoading(false)
-    })
-
-    socket.on('ai-message-response', (responseText) => {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: crypto.randomUUID(),
-          role: 'assistant',
-          text: responseText,
-          time: formatTime(new Date()),
-        },
+  const fetchAll = useCallback(async (currentFilters, scenario) => {
+    try {
+      const qs = new URLSearchParams({
+        band: currentFilters.band,
+        region: currentFilters.region,
+        search: currentFilters.search,
+        limit: '60',
+      })
+      const [ovRes, modRes, custRes, govRes, wbRes] = await Promise.all([
+        fetch('/api/overview'),
+        fetch('/api/models'),
+        fetch(`/api/customers?${qs.toString()}`),
+        fetch(`/api/governance?scenario=${encodeURIComponent(scenario)}`),
+        fetch('/api/workbook'),
       ])
-      setIsLoading(false)
-    })
-
-    return () => {
-      socket.disconnect()
-      socketRef.current = null
+      if (!ovRes.ok || !modRes.ok || !custRes.ok || !govRes.ok || !wbRes.ok) {
+        throw new Error('Failed to load churn platform APIs')
+      }
+      const [ov, mod, cust, gov, wb] = await Promise.all([
+        ovRes.json(),
+        modRes.json(),
+        custRes.json(),
+        govRes.json(),
+        wbRes.json(),
+      ])
+      setOverview(ov)
+      setModelsReport(mod)
+      setCustomersData(cust)
+      setGovernance(gov)
+      setWorkbook(wb)
+      setError('')
+    } catch (err) {
+      setError(err.message || 'Unable to connect to backend server.')
+    } finally {
+      setLoading(false)
     }
   }, [])
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages, isLoading])
+    fetchAll(filters, driftScenario)
+  }, [fetchAll, filters, driftScenario])
 
-  const sendMessage = (textToSend) => {
-    const trimmed = textToSend.trim()
-    if (!trimmed || isLoading || connectionStatus !== 'connected' || !socketRef.current) {
-      return
-    }
-
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: crypto.randomUUID(),
-        role: 'user',
-        text: trimmed,
-        time: formatTime(new Date()),
-      },
-    ])
-    setInput('')
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto'
-    }
-    setIsLoading(true)
-    socketRef.current.emit('ai-message', trimmed)
-  }
-
-  const handleSubmit = (event) => {
-    event.preventDefault()
-    sendMessage(input)
-  }
-
-  const handleKeyDown = (event) => {
-    if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault()
-      sendMessage(input)
+  const handleRetrain = async (params) => {
+    setRetraining(true)
+    try {
+      const res = await fetch('/api/retrain', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      })
+      if (!res.ok) throw new Error('Retraining failed')
+      await fetchAll(filters, driftScenario)
+    } catch (err) {
+      setError(err.message || 'Retraining error')
+    } finally {
+      setRetraining(false)
     }
   }
 
-  const handleInputChange = (event) => {
-    setInput(event.target.value)
-    const el = event.target
-    el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`
+  const handleAskCopilot = (customer) => {
+    setSelectedCustomer(customer)
+    setPendingCopilotQuestion(
+      `Analyze customer ${customer.customer_id} (${customer.riskBand} risk, ${Math.round(customer.churnProbability * 100)}% churn probability) and recommend specific human-reviewed retention steps.`
+    )
+    setActiveTab('copilot')
   }
-
-  const handleClearChat = () => {
-    setMessages([])
-    setIsLoading(false)
-    socketRef.current?.emit('clear-chat')
-  }
-
-  const statusLabel =
-    connectionStatus === 'connected'
-      ? 'Connected'
-      : connectionStatus === 'connecting'
-        ? 'Connecting...'
-        : 'Disconnected'
 
   return (
-    <div className="chat-shell">
-      <header className="chat-header">
-        <div className="chat-brand">
-          <div className="brand-badge" aria-hidden="true">
-            AI
+    <div className="platform-shell">
+      <header className="platform-header">
+        <div className="brand-block">
+          <div className="brand-mark" aria-hidden="true">
+            IS
           </div>
           <div>
-            <h1>Gemini Chatbot</h1>
-            <p className="subtitle">Real-time Socket.IO assistant</p>
+            <h1>IntelliServe India — Customer Churn & Decision Support</h1>
+            <p className="subtitle">
+              Project ID: MCA-AIML-PREDICT-001 · Active:{' '}
+              <strong>{overview?.project?.activeModelName || 'Loading...'}</strong>{' '}
+              ({overview?.project?.modelVersion || 'v1.0'}) · Threshold{' '}
+              {overview?.project?.threshold ?? 0.5}
+            </p>
           </div>
         </div>
 
-        <div className="header-actions">
-          <span className={`status-pill status-${connectionStatus}`}>
-            <span className="status-dot" />
-            {statusLabel}
-          </span>
-          <button
-            type="button"
-            className="clear-btn"
-            onClick={handleClearChat}
-            disabled={messages.length === 0 && !isLoading}
-          >
-            New Chat
-          </button>
-        </div>
+        <nav className="tab-nav" aria-label="Platform sections">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={`tab-btn ${activeTab === t.id ? 'tab-active' : ''}`}
+              onClick={() => setActiveTab(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </nav>
       </header>
 
-      <main className="chat-messages">
-        {messages.length === 0 ? (
-          <div className="empty-state">
-            <h2>Ask anything to get started</h2>
-            <p>
-              Messages are streamed over Socket.IO to the Express backend and answered by Gemini.
-            </p>
-            <div className="starter-grid">
-              {STARTER_PROMPTS.map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  className="starter-chip"
-                  onClick={() => sendMessage(prompt)}
-                  disabled={connectionStatus !== 'connected'}
-                >
-                  {prompt}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : (
-          <div className="message-list">
-            {messages.map((msg) => (
-              <div key={msg.id} className={`message-row message-${msg.role}`}>
-                <div className="message-bubble">
-                  <div className="message-meta">
-                    <span className="message-author">
-                      {msg.role === 'user' ? 'You' : 'Gemini'}
-                    </span>
-                    <span className="message-time">{msg.time}</span>
-                  </div>
-                  <div className="message-text">{msg.text}</div>
-                </div>
-              </div>
-            ))}
+      {error && (
+        <div className="error-banner" role="alert">
+          {error}
+        </div>
+      )}
 
-            {isLoading && (
-              <div className="message-row message-assistant">
-                <div className="message-bubble typing-bubble">
-                  <div className="message-meta">
-                    <span className="message-author">Gemini</span>
-                  </div>
-                  <div className="typing-dots" aria-label="Generating response">
-                    <span />
-                    <span />
-                    <span />
-                  </div>
-                </div>
-              </div>
+      <main className="platform-main">
+        {loading && !overview ? (
+          <div className="panel loading-box">Training ML models & profiling dataset...</div>
+        ) : (
+          <>
+            {activeTab === 'overview' && <OverviewTab overview={overview} />}
+            {activeTab === 'models' && (
+              <ModelsTab
+                modelsReport={modelsReport}
+                onRetrain={handleRetrain}
+                retraining={retraining}
+              />
             )}
-            <div ref={messagesEndRef} />
-          </div>
+            {activeTab === 'decision' && (
+              <DecisionTab
+                customersData={customersData}
+                filters={filters}
+                onFilterChange={setFilters}
+                selectedCustomer={selectedCustomer}
+                onSelectCustomer={setSelectedCustomer}
+                onAskCopilot={handleAskCopilot}
+              />
+            )}
+            {activeTab === 'governance' && (
+              <GovernanceTab
+                governance={governance}
+                driftScenario={driftScenario}
+                onScenarioChange={setDriftScenario}
+              />
+            )}
+            {activeTab === 'copilot' && (
+              <CopilotTab
+                selectedCustomer={selectedCustomer}
+                pendingQuestion={pendingCopilotQuestion}
+                onConsumedPending={() => setPendingCopilotQuestion('')}
+              />
+            )}
+            {activeTab === 'workbook' && <WorkbookTab workbook={workbook} />}
+          </>
         )}
       </main>
-
-      <form className="chat-composer" onSubmit={handleSubmit}>
-        <textarea
-          ref={textareaRef}
-          rows={1}
-          value={input}
-          onChange={handleInputChange}
-          onKeyDown={handleKeyDown}
-          placeholder={
-            connectionStatus === 'connected'
-              ? 'Type a message... (Enter to send, Shift+Enter for newline)'
-              : 'Waiting for backend connection...'
-          }
-          disabled={connectionStatus !== 'connected'}
-        />
-        <button
-          type="submit"
-          className="send-btn"
-          disabled={!input.trim() || isLoading || connectionStatus !== 'connected'}
-        >
-          {isLoading ? 'Sending...' : 'Send'}
-        </button>
-      </form>
     </div>
   )
 }
