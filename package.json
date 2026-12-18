@@ -1,0 +1,12 @@
+{
+  "name": "gemini-chatbot-only",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "npm install --prefix backend && npm install --include=dev --prefix frontend && npm run build --prefix frontend",
+    "start": "node backend/server.js"
+  }
+}
